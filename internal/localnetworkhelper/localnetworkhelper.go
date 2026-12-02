@@ -47,11 +47,6 @@ type dialReply struct {
 	err  error
 }
 
-type pendingAncillaryData struct {
-	offset int
-	data   []byte
-}
-
 var _ io.Closer = (*LocalNetworkHelper)(nil)
 
 type LocalNetworkHelper struct {
@@ -225,7 +220,7 @@ func (localNetworkHelper *LocalNetworkHelper) handleResponses() {
 	buf := make([]byte, responseBufferSize)
 	oob := make([]byte, responseBufferSize)
 	var pending []byte
-	var pendingOOB []pendingAncillaryData
+	var pendingOOB [][]byte
 
 	for {
 		n, oobn, _, _, err := localNetworkHelper.unixConn.ReadMsgUnix(buf, oob)
@@ -242,12 +237,11 @@ func (localNetworkHelper *LocalNetworkHelper) handleResponses() {
 		}
 
 		// A stream read may end in the middle of a JSON response. Keep those
-		// bytes and track ancillary data at the byte offset where it arrived.
+		// bytes and queue descriptors until their successful responses decode.
+		// A read can also contain the end of an earlier error response along
+		// with ancillary data for the following successful response.
 		if oobn > 0 {
-			pendingOOB = append(pendingOOB, pendingAncillaryData{
-				offset: len(pending),
-				data:   append([]byte(nil), oob[:oobn]...),
-			})
+			pendingOOB = append(pendingOOB, append([]byte(nil), oob[:oobn]...))
 		}
 		pending = append(pending, buf[:n]...)
 
@@ -283,22 +277,18 @@ func (localNetworkHelper *LocalNetworkHelper) handleResponses() {
 			// >Ancillary data is received as if it were queued along with
 			// >the first normal data octet in the segment (if any).
 			//
-			// This means that a single ReadMsgUnix() may yield multiple responses,
-			// but ancillary data belongs to the response containing its byte offset.
+			// A read can contain bytes from an earlier error response and
+			// ancillary data for the next successful response. Each successful
+			// response has one descriptor, while error responses have none.
 			//
 			// [1]: https://pubs.opengroup.org/onlinepubs/9699919799/functions/V2_chap02.html
 			// [2]: https://unix.stackexchange.com/questions/185011/what-happens-with-unix-stream-ancillary-data-on-partial-reads
 			var currentOOB []byte
-			remainingOOB := pendingOOB[:0]
-			for _, ancillary := range pendingOOB {
-				if ancillary.offset < consumed {
-					currentOOB = ancillary.data
-					continue
-				}
-				ancillary.offset -= consumed
-				remainingOOB = append(remainingOOB, ancillary)
+			if privilegedSocketResponse.Error == "" && len(pendingOOB) > 0 {
+				currentOOB = pendingOOB[0]
+				pendingOOB[0] = nil
+				pendingOOB = pendingOOB[1:]
 			}
-			pendingOOB = remainingOOB
 
 			netConn, err := handleResponse(privilegedSocketResponse, currentOOB)
 			processedRequest.replyCh <- dialReply{

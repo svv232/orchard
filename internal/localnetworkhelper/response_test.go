@@ -246,8 +246,11 @@ func TestDescriptorAfterSplitResponseRemainsWithItsResponse(t *testing.T) {
 	}
 	select {
 	case reply := <-secondReply:
-		if reply.err != nil || reply.conn == nil {
-			t.Fatalf("second reply lost its descriptor: %+v", reply)
+		if reply.err != nil {
+			t.Fatalf("second reply lost its descriptor: %v", reply.err)
+		}
+		if reply.conn == nil {
+			t.Fatal("second reply has no connection")
 		}
 		if err := reply.conn.Close(); err != nil {
 			t.Errorf("close received connection: %v", err)
